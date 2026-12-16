@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -38,6 +39,11 @@ import (
 // stop channel is closed. The worker uses the probe Manager's statusManager to get up-to-date
 // container IDs.
 type worker struct {
+	// Darwin tears down the VM as part of killing the pod. Keep the worker
+	// registered but unready while its exec target is disappearing.
+	execContext context.Context
+	cancelExec  context.CancelFunc
+
 	// Channel for stopping the probe.
 	stopCh chan struct{}
 
@@ -103,6 +109,9 @@ func newWorker(
 	switch probeType {
 	case readiness:
 		w.spec = container.ReadinessProbe
+		if goruntime.GOOS == "darwin" && w.spec != nil && w.spec.Exec != nil {
+			w.execContext, w.cancelExec = context.WithCancel(context.Background())
+		}
 		w.resultsManager = m.readinessManager
 		w.initialValue = results.Failure
 	case liveness:
@@ -150,6 +159,10 @@ func newWorker(
 // run periodically probes the container.
 func (w *worker) run() {
 	ctx := context.Background()
+	if w.cancelExec != nil {
+		ctx = w.execContext
+		defer w.cancelExec()
+	}
 	probeTickerPeriod := time.Duration(w.spec.PeriodSeconds) * time.Second
 
 	// If kubelet restarted the probes could be started in rapid succession.
@@ -235,6 +248,11 @@ func (w *worker) doProbe(ctx context.Context) (keepGoing bool) {
 		w.resultsManager.Set(w.containerID, w.initialValue, w.pod)
 		// We've got a new container; resume probing.
 		w.onHold = false
+	}
+
+	if ctx.Err() != nil {
+		w.resultsManager.Set(w.containerID, results.Failure, w.pod)
+		return true
 	}
 
 	if w.onHold {
