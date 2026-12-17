@@ -98,6 +98,9 @@ func (pb *prober) probe(ctx context.Context, probeType probeType, pod *v1.Pod, s
 	}
 
 	result, output, err := pb.runProbeWithRetries(ctx, probeType, probeSpec, pod, status, container, containerID, maxProbeRetries)
+	if ctx.Err() != nil {
+		return results.Failure, ctx.Err()
+	}
 	if err != nil || (result != probe.Success && result != probe.Warning) {
 		// Probe failed in one way or another.
 		if err != nil {
@@ -125,6 +128,9 @@ func (pb *prober) runProbeWithRetries(ctx context.Context, probeType probeType, 
 	var result probe.Result
 	var output string
 	for i := 0; i < retries; i++ {
+		if err := ctx.Err(); err != nil {
+			return probe.Unknown, "", err
+		}
 		result, output, err = pb.runProbe(ctx, probeType, p, pod, status, container, containerID)
 		if err == nil {
 			return result, output, nil

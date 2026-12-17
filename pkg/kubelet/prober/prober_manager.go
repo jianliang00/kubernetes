@@ -219,6 +219,14 @@ func (m *manager) StopLivenessAndStartup(pod *v1.Pod) {
 	key := probeKey{podUID: pod.UID}
 	for _, c := range pod.Spec.Containers {
 		key.containerName = c.Name
+		key.probeType = readiness
+		if w := m.workers[key]; w != nil && w.cancelExec != nil {
+			w.cancelExec()
+			select {
+			case w.manualTriggerCh <- struct{}{}:
+			default:
+			}
+		}
 		for _, probeType := range [...]probeType{liveness, startup} {
 			key.probeType = probeType
 			if worker, ok := m.workers[key]; ok {
